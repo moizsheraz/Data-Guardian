@@ -1,0 +1,112 @@
+id: data-guardian-ai-agent
+namespace: data.guardian
+description: Kestra AI Agent workflow for summarizing data and making decisions
+
+inputs:
+  - id: data_sources
+    type: ARRAY
+    defaults:
+      - slack
+      - tasks  
+      - prs
+
+tasks:
+  # Ingest data from Slack
+  - id: ingest_slack
+    type: io.kestra.plugin.core.http.Request
+    uri: "{{envs.API_BASE_URL}}/kestra/ingest/slack"
+    method: GET
+    contentType: application/json
+
+  # Ingest task data
+  - id: ingest_tasks
+    type: io.kestra.plugin.core.http.Request
+    uri: "{{envs.API_BASE_URL}}/kestra/ingest/tasks"
+    method: GET
+    contentType: application/json
+
+  # Ingest PR data
+  - id: ingest_prs
+    type: io.kestra.plugin.core.http.Request
+    uri: "{{envs.API_BASE_URL}}/kestra/ingest/prs"
+    method: GET
+    contentType: application/json
+
+  # AI Agent: Summarize all data
+  - id: ai_summarize
+    type: io.kestra.plugin.ai.openai.Chat
+    apiKey: "{{envs.OPENAI_API_KEY}}"
+    model: gpt-4
+    messages:
+      - role: system
+        content: |
+          You are the Data Guardian AI Agent. Analyze the following data from multiple sources
+          and provide a concise summary with actionable insights.
+      - role: user
+        content: |
+          Slack Data: {{outputs.ingest_slack.body}}
+          Tasks Data: {{outputs.ingest_tasks.body}}
+          PR Data: {{outputs.ingest_prs.body}}
+          
+          Please summarize:
+          1. Critical items requiring immediate attention
+          2. Overdue tasks and their priorities
+          3. PRs waiting for review
+          4. Urgent messages from Slack
+          5. Recommended next actions
+
+  # AI Agent: Make decisions
+  - id: ai_decide
+    type: io.kestra.plugin.ai.openai.Chat
+    apiKey: "{{envs.OPENAI_API_KEY}}"
+    model: gpt-4
+    messages:
+      - role: system
+        content: |
+          Based on the summary, decide which automated actions should be taken.
+          Return a JSON array of decisions with format:
+          {"action": "type", "target_id": "id", "reason": "explanation"}
+      - role: user
+        content: "{{outputs.ai_summarize.choices[0].message.content}}"
+
+  # Execute auto-assign decisions
+  - id: execute_auto_assign
+    type: io.kestra.plugin.core.http.Request
+    uri: "{{envs.API_BASE_URL}}/decisions/auto-assign"
+    method: POST
+    contentType: application/json
+
+  # Execute reviewer assignment
+  - id: execute_reviewer_assign
+    type: io.kestra.plugin.core.http.Request
+    uri: "{{envs.API_BASE_URL}}/decisions/assign-reviewers"
+    method: POST
+    contentType: application/json
+
+  # Trigger alerts
+  - id: trigger_alerts
+    type: io.kestra.plugin.core.http.Request
+    uri: "{{envs.API_BASE_URL}}/decisions/trigger-alerts"
+    method: POST
+    contentType: application/json
+
+  # Log summary to output
+  - id: log_summary
+    type: io.kestra.plugin.core.log.Log
+    message: |
+      Data Guardian Summary Generated:
+      {{outputs.ai_summarize.choices[0].message.content}}
+      
+      Decisions Made:
+      {{outputs.ai_decide.choices[0].message.content}}
+
+triggers:
+  # Run every hour
+  - id: hourly_schedule
+    type: io.kestra.plugin.core.trigger.Schedule
+    cron: "0 * * * *"
+
+  # Manual trigger via webhook
+  - id: webhook_trigger
+    type: io.kestra.plugin.core.trigger.Webhook
+    key: data-guardian-webhook
